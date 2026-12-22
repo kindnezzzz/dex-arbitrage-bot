@@ -56,6 +56,11 @@ class Settings(BaseSettings):
     # fallback for deployments that predate per-network wallets.
     gas_wallet_base: str = ""
     gas_wallet_arbitrum: str = ""
+    # Signing keys for the dedicated gas wallets. The backend holds ONLY the
+    # burner gas wallet's key (needed to sign gas-paying transactions); the
+    # owner's personal wallet keys never touch the server.
+    gas_wallet_base_private_key: str = ""
+    gas_wallet_arbitrum_private_key: str = ""
 
     # Withdrawal security: the dashboard asks for explicit confirmation before
     # a withdrawal is signed, and only allowlisted tokens may be withdrawn.
