@@ -1,0 +1,90 @@
+# Render blueprint: connect this repo as a blueprint and Render provisions
+# the full stack. Adjust instance plans as needed.
+services:
+  - type: web
+    name: arb-bot-api
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn backend.api.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: ENVIRONMENT
+        value: production
+      - key: EXECUTION_MODE
+        value: simulation
+      - key: LIVE_EXECUTION_AUTHORIZED
+        value: "false"
+      - key: KILL_SWITCH
+        value: "false"
+      - key: ADMIN_API_TOKEN
+        sync: false   # set in the Render dashboard; never committed
+      - key: EXECUTOR_PRIVATE_KEY
+        sync: false   # dedicated wallet only; restricted funds
+      - key: EXECUTOR_ADDRESS
+        sync: false
+      - key: BASE_RPC_URL
+        value: https://mainnet.base.org
+      - key: ARBITRUM_RPC_URL
+        value: https://arb1.arbitrum.io/rpc
+      - key: DATABASE_URL
+        fromDatabase:
+          name: arb-bot-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: arb-bot-redis
+          property: connectionString
+
+  - type: worker
+    name: arb-bot-scanner
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m backend.scanner.worker
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: arb-bot-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: arb-bot-redis
+          property: connectionString
+      - key: EXECUTION_MODE
+        value: simulation
+
+  - type: worker
+    name: arb-bot-executor
+    runtime: python
+    plan: starter
+    buildCommand: pip install -r requirements.txt
+    startCommand: python -m backend.execution.worker
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: arb-bot-postgres
+          property: connectionString
+      - key: REDIS_URL
+        fromService:
+          type: redis
+          name: arb-bot-redis
+          property: connectionString
+      - key: EXECUTION_MODE
+        value: simulation
+      - key: EXECUTOR_PRIVATE_KEY
+        sync: false
+
+databases:
+  - name: arb-bot-postgres
+    databaseName: arbbot
+    user: arbbot
+    plan: basic-256mb
+
+redis:
+  - name: arb-bot-redis
+    plan: starter
+    maxmemoryPolicy: noeviction
+    ipAllowList: []

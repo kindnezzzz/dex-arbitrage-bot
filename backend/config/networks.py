@@ -1,0 +1,54 @@
+"""Per-network configuration.
+
+Addresses below were verified against explorers on 2026-12-22 (see the
+Phase 1 report). The registries re-verify every address on-chain before an
+asset, DEX or provider enters an allowlist, and nothing here is trusted
+blindly at execution time. A None value means "not yet verified": the asset
+stays out of the allowlist until a verified address exists.
+"""
+
+BASE = {
+    "chain_id": 8453,
+    "name": "Base",
+    "explorer": "https://basescan.org",
+    "rpc_env": "BASE_RPC_URL",
+    "ws_env": "BASE_WS_URL",
+    "tokens": {
+        "WETH": "0x4200000000000000000000000000000000000006",
+        "USDC": "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",  # native USDC (Circle)
+        "USDC_E": None,  # not used in v1
+        "USDT": None,    # UNVERIFIED: resolve from Tether attestations before allowlisting
+    },
+    "token_decimals": {"WETH": 18, "USDC": 6, "USDT": 6},
+    "providers": {
+        "aave_v3": {"pool": None},  # resolve from aave-address-book, then verify on-chain
+        "balancer_vault": "0xBA12222222228d8Ba445958a75a0704d566BF2C8",
+    },
+}
+
+ARBITRUM = {
+    "chain_id": 42161,
+    "name": "Arbitrum One",
+    "explorer": "https://arbiscan.io",
+    "rpc_env": "ARBITRUM_RPC_URL",
+    "ws_env": "ARBITRUM_WS_URL",
+    "tokens": {
+        "WETH": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",  # bridged L1 WETH (same address as Ethereum mainnet WETH); the gateway WETH variant is resolved and verified at build
+        "USDC": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",  # native USDC (Circle)
+        "USDC_E": "0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8",  # bridged, NOT fungible with native
+        "USDT": "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9",   # USDt0
+    },
+    "token_decimals": {"WETH": 18, "USDC": 6, "USDC_E": 6, "USDT": 6},
+    "providers": {
+        "aave_v3": {"pool": "0x794a61358D68455101950c8871D99EDCEE3a5276"},
+        "balancer_vault": "0xBA12222222228d8Ba445958a75a0704d566BF2C8",
+    },
+}
+
+NETWORKS = {"base": BASE, "arbitrum": ARBITRUM}
+
+# Route validation rule from Phase 1: a path may never straddle native and
+# bridged variants of the same underlying asset; that is a bridge trade.
+NON_FUNGIBLE_VARIANTS = {
+    "USDC": {"USDC", "USDC_E"},
+}
