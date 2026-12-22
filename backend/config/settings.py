@@ -47,6 +47,26 @@ class Settings(BaseSettings):
     min_pool_liquidity_usd: float = 50_000.0
     route_depth: int = 3
 
+    # Arbitrage executor contract (set after deployment; empty = not deployed)
+    base_arbitrage_contract: str = ""
+    arbitrum_arbitrage_contract: str = ""
+
+    # Dedicated gas/execution wallet per network (admin-configured EVM
+    # addresses, never keys). The old single executor_address stays as a
+    # fallback for deployments that predate per-network wallets.
+    gas_wallet_base: str = ""
+    gas_wallet_arbitrum: str = ""
+
+    # Withdrawal security: the dashboard asks for explicit confirmation before
+    # a withdrawal is signed, and only allowlisted tokens may be withdrawn.
+    withdrawals_require_confirmation: bool = True
+    withdrawal_token_allowlist: list = ["USDC", "USDT", "WETH", "WBTC"]
+
+    # Gas management: minimum native reserve in the executor wallet before live
+    # execution is allowed; live submits suspend automatically below it.
+    min_gas_reserve_native: float = 0.005
+    low_gas_warning_threshold: float = 0.01
+
     # In-process worker (free Render plans have no background workers)
     scanner_inprocess: bool = False
 

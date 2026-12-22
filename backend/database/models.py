@@ -232,3 +232,64 @@ class Profit(Base):
     gas_cost_usd: Mapped[float] = mapped_column(Float, default=0.0)
     flash_loan_fee_usd: Mapped[float] = mapped_column(Float, default=0.0)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Withdrawal(Base):
+    """An owner/admin profit withdrawal from the arbitrage executor contract.
+
+    Rows are recorded only after a real on-chain withdrawal transaction is
+    submitted/confirmed; nothing is ever fabricated here. status mirrors the
+    transaction lifecycle: submitted | confirmed | failed.
+    """
+    __tablename__ = "withdrawals"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    tx_hash: Mapped[str] = mapped_column(String(80), unique=True)
+    network_id: Mapped[int] = mapped_column(ForeignKey("networks.id"))
+    token_id: Mapped[int | None] = mapped_column(ForeignKey("tokens.id"), nullable=True)  # None = native
+    amount: Mapped[float] = mapped_column(Float)
+    recipient: Mapped[str] = mapped_column(String(80))
+    withdrawn_by: Mapped[str] = mapped_column(String(80), default="")
+    status: Mapped[str] = mapped_column(String(16), default="submitted")
+    explorer_url: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class FinancialAudit(Base):
+    """Append-only financial audit trail. Every financial action gets one row;
+    corrections create a NEW row referencing the old one, history is never
+    edited. status is one of: successful | pending | failed.
+    """
+    __tablename__ = "financial_audit"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    actor: Mapped[str] = mapped_column(String(64), default="system")
+    action: Mapped[str] = mapped_column(String(64))  # wallet.connect | contract.balance_change | gas.deposit | gas.withdraw | loan.borrow | loan.repay | swap.executed | tx.confirmed | tx.failed | profit.realized | profit.withdraw | profit.withdraw_rejected | withdrawal.settings_changed | emergency.stop | ...
+    network_slug: Mapped[str] = mapped_column(String(32), default="")
+    address: Mapped[str] = mapped_column(String(80), default="")  # wallet or contract involved
+    token_symbol: Mapped[str] = mapped_column(String(32), default="")
+    amount: Mapped[float | None] = mapped_column(Float, nullable=True)
+    tx_hash: Mapped[str] = mapped_column(String(80), default="")
+    balance_before: Mapped[float | None] = mapped_column(Float, nullable=True)
+    balance_after: Mapped[float | None] = mapped_column(Float, nullable=True)
+    status: Mapped[str] = mapped_column(String(16), default="successful")
+    detail: Mapped[str] = mapped_column(Text, default="")
+    session_info: Mapped[str] = mapped_column(String(120), default="")  # dashboard IP/session where appropriate
+    correction_of: Mapped[int | None] = mapped_column(Integer, nullable=True)  # id of the corrected event
+
+
+class GasDeposit(Base):
+    """Manual gas replenishment of an execution wallet, recorded by the admin
+    after the transfer they made themselves. Nothing here moves money: no
+    process ever transfers funds from the owner's personal wallet."""
+    __tablename__ = "gas_deposits"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    network_slug: Mapped[str] = mapped_column(String(32))
+    wallet_address: Mapped[str] = mapped_column(String(80), default="")
+    amount_native: Mapped[float] = mapped_column(Float)
+    usd_estimate: Mapped[float | None] = mapped_column(Float, nullable=True)
+    tx_hash: Mapped[str] = mapped_column(String(80), default="")  # optional on-chain reference
+    recorded_by: Mapped[str] = mapped_column(String(64), default="admin")
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
