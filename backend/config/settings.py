@@ -47,6 +47,9 @@ class Settings(BaseSettings):
     min_pool_liquidity_usd: float = 50_000.0
     route_depth: int = 3
 
+    # In-process worker (free Render plans have no background workers)
+    scanner_inprocess: bool = False
+
     # Worker pacing (seconds)
     scanner_poll_seconds: int = 12
     execution_poll_seconds: int = 5

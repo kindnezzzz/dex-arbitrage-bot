@@ -4,6 +4,7 @@ The API never exposes the private key or any secret, and never reports
 simulated profit as realized profit.
 """
 import os
+import threading
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException
@@ -21,6 +22,15 @@ from backend.database.session import get_db, get_engine, init_db
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     init_db()
+    settings = get_settings()
+    if settings.scanner_inprocess:
+        def _run_scanner() -> None:
+            from backend.scanner.worker import ScannerWorker
+
+            ScannerWorker().run_forever()
+
+        threading.Thread(target=_run_scanner, name="scanner-inprocess", daemon=True).start()
+        repository.log("info", "api", "startup", "scanner started in-process (SCANNER_INPROCESS=true)")
     repository.log("info", "api", "startup", f"mode={get_settings().execution_mode}")
     yield
     repository.log("info", "api", "shutdown")
