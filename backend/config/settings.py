@@ -72,6 +72,18 @@ class Settings(BaseSettings):
     min_gas_reserve_native: float = 0.005
     low_gas_warning_threshold: float = 0.01
 
+
+    # ------------------------- paper execution (profitability research) -----
+    # Paper mode records what a live execution WOULD have done, using live
+    # on-chain reads for prices, depth and gas. No transaction is ever sent.
+    paper_provider_slug: str = "aave_v3"      # flash-loan source priced in paper mode
+    paper_execution_haircut_bps: float = 50.0  # competition/latency haircut on gross profit
+    paper_max_depth_fraction: float = 0.02     # never size above 2% of the smallest pool's depth
+    paper_size_sweep_usd: list = [25, 50, 100, 250, 500, 1000, 2500, 5000, 10000]
+    paper_gas_units_base: int = 250_000        # flash-loan + overhead gas estimate
+    paper_gas_units_per_hop: int = 150_000     # per swap leg
+    paper_cooldown_minutes: float = 10.0       # same route cannot paper-execute twice this fast
+
     # In-process worker (free Render plans have no background workers)
     scanner_inprocess: bool = False
 

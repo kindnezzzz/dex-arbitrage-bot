@@ -16,10 +16,11 @@ def client():
 def _clean():
     init_db()
     db = get_session_factory()()
-    from backend.database.models import FinancialAudit, GasDeposit, Withdrawal
+    from backend.database.models import FinancialAudit, GasDeposit, Transaction, Withdrawal
     db.query(FinancialAudit).delete()
     db.query(GasDeposit).delete()
     db.query(Withdrawal).delete()
+    db.query(Transaction).delete()  # stale rows break the unique tx_hash on reruns
     db.commit()
     db.close()
 

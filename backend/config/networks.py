@@ -33,7 +33,7 @@ ARBITRUM = {
     "rpc_env": "ARBITRUM_RPC_URL",
     "ws_env": "ARBITRUM_WS_URL",
     "tokens": {
-        "WETH": "0xC02aaA39b223FE8D0A0e5C4F27eAD9083C756Cc2",  # bridged L1 WETH (same address as Ethereum mainnet WETH); the gateway WETH variant is resolved and verified at build
+        "WETH": "0x82aF49447D8a07e3bd95BD0d56f35241523fBab1",  # canonical Arbitrum WETH, verified live 2026-12-23 (token0 of the Sushi WETH/USDC pool reads back this address); the L1-bridged variant stays out of the route set
         "USDC": "0xaf88d065e77c8cC2239327C5EDb3A432268e5831",  # native USDC (Circle)
         "USDC_E": "0xFF970A61A04b1cA14834A43f5dE4533eBDDB5CC8",  # bridged, NOT fungible with native
         "USDT": "0xFd086bC7CD5C481DCC9C85ebE478A1C0b69FCbb9",   # USDt0

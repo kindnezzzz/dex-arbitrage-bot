@@ -139,6 +139,13 @@ def opportunities(limit: int = 100):
     ]
 
 
+@app.get("/api/paper/summary")
+def paper_summary():
+    """Profitability snapshot of recorded paper executions (no real trades)."""
+    from backend.execution.paper import paper_summary as _summary
+    return _summary()
+
+
 @app.get("/api/transactions")
 def transactions(limit: int = 100):
     from sqlalchemy import select

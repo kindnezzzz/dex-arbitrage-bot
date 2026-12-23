@@ -5,21 +5,31 @@ pragma solidity 0.8.20;
  * ArbitrageExecutor: flash-loan arbitrage executor with a secure profit
  * withdrawal system.
  *
- * Funding model: the contract holds NO working capital. Every arbitrage borrows
- * its principal from a flash-loan provider (Aave V3, Balancer Vault, or a
- * Uniswap V2-style flash swap) inside one atomic transaction and repays it plus
- * the fee before the transaction ends. Whatever remains after repayment is
- * retained profit, tracked per token.
+ * Funding model: the contract holds NO working capital. Every arbitrage
+ * borrows its principal from a flash-loan provider (Aave V3, Balancer Vault,
+ * or a Uniswap V2-style flash swap) inside one atomic transaction, runs the
+ * swap route with outputs computed ON-CHAIN from live pool reserves, repays
+ * principal plus fee, and retains whatever remains as profit in the borrow
+ * asset. Any leg that underdelivers reverts the whole transaction, so a bad
+ * trade can never lose more than gas.
+ *
+ * The contract never trusts off-chain amounts: every swap output is computed
+ * here from getReserves() at execution time, and the repayment check runs
+ * here too.
  *
  * Withdrawals: owner-only. The owner may withdraw allowlisted ERC-20 tokens
  * and native currency to a validated recipient (defaults to the owner).
- * Reentrancy-guarded, pausable, event-logged. There is no public withdrawal
- * function and the bot never moves funds by itself.
+ * Reentrancy-guarded entry points, pausable, event-logged. There is no
+ * public withdrawal function and the bot never moves funds by itself.
+ *
+ * NOTE: this contract is NOT deployed yet. The bot runs in paper mode until
+ * the owner explicitly activates live execution.
  */
 
 interface IERC20Minimal {
     function balanceOf(address) external view returns (uint256);
     function transfer(address to, uint256 value) external returns (bool);
+    function approve(address spender, uint256 value) external returns (bool);
 }
 
 interface IFlashLoanSimple {
@@ -42,14 +52,19 @@ interface IBalancerVault {
 }
 
 interface IUniswapV2Pair {
+    function getReserves() external view returns (uint112, uint112, uint32);
+    function token0() external view returns (address);
+    function token1() external view returns (address);
     function swap(uint amount0Out, uint amount1Out, address to, bytes calldata data) external;
 }
 
-interface IArbCallback {
-    function executeArbitrage(bytes calldata params) external;
-}
-
 contract ArbitrageExecutor {
+    struct Leg {
+        address pair;
+        address tokenIn;
+        address tokenOut;
+    }
+
     // ---------------------------------------------------------------- admin
     address public owner;
     address public pendingOwner;
@@ -126,7 +141,10 @@ contract ArbitrageExecutor {
 
     // --------------------------------------------------------------- assets
     mapping(address => bool) public allowlistedToken;
+    mapping(address => bool) public allowlistedPair;
+
     event TokenAllowlistSet(address indexed token, bool allowed);
+    event PairAllowlistSet(address indexed pair, bool allowed);
 
     function setTokenAllowlist(address token, bool allowed) external onlyOwner {
         require(token != address(0), "token is zero");
@@ -134,9 +152,15 @@ contract ArbitrageExecutor {
         emit TokenAllowlistSet(token, allowed);
     }
 
+    function setPairAllowlist(address pair, bool allowed) external onlyOwner {
+        require(pair != address(0), "pair is zero");
+        allowlistedPair[pair] = allowed;
+        emit PairAllowlistSet(pair, allowed);
+    }
+
     // ------------------------------------------------------------- withdraw
     event Withdrawn(
-        address indexed token,        // token address, or the native wrapper sentinel
+        address indexed token,        // token address, or the zero sentinel for native
         address indexed to,
         uint256 amount,
         address indexed by,
@@ -180,46 +204,138 @@ contract ArbitrageExecutor {
     receive() external payable {}
 
     // ------------------------------------------------------- flash-loan flow
-    /*
-     * Execution entry point. `params` encodes: provider, asset, amount, the
-     * ordered swap legs, and the minimum acceptable output (slippage guard).
-     * The arbiter worker submits this through the executor wallet; the loan is
-     * raised from the provider, used, repaid with fee, and any remainder is
-     * retained as realized profit inside the contract in the borrow asset.
-     *
-     * The full adapters are wired in Phase 4 (execution engine). The shape
-     * below is the canonical one the backend's transaction builder targets.
-     */
+
+    address private _activeProvider; // the provider/pair allowed to call back, this loan only
+
+    event ArbitrageExecuted(address indexed asset, uint256 borrowed, uint256 owed, uint256 retained);
+    event RepaymentApproved(address indexed provider, address indexed asset, uint256 amount);
+
+    modifier onlyTrustedCallback() {
+        require(msg.sender == _activeProvider, "callback: untrusted caller");
+        _;
+    }
+
+    /// Aave V3 single-asset flash loan.
     function executeAave(bytes calldata params) external onlyManager whenNotPaused nonReentrant {
-        (address pool, address asset, uint256 amount, bytes memory arbParams) =
-            abi.decode(params, (address, address, uint256, bytes));
+        (address pool, address asset, uint256 amount, Leg[] memory legs) =
+            abi.decode(params, (address, address, uint256, Leg[]));
         require(pool != address(0) && asset != address(0) && amount > 0, "bad loan params");
-        IFlashLoanSimple(pool).flashLoanSimple(address(this), asset, amount, arbParams, 0);
+        _activeProvider = pool;
+        IFlashLoanSimple(pool).flashLoanSimple(address(this), asset, amount, params, 0);
+        _activeProvider = address(0);
     }
 
+    /// Balancer Vault single-token flash loan.
     function executeBalancer(bytes calldata params) external onlyManager whenNotPaused nonReentrant {
-        (address vault, address[] memory tokens, uint256[] memory amounts, bytes memory arbParams) =
-            abi.decode(params, (address, address[], uint256[], bytes));
+        (address vault, address[] memory tokens, uint256[] memory amounts, Leg[] memory legs) =
+            abi.decode(params, (address, address[], uint256[], Leg[]));
         require(vault != address(0) && tokens.length == 1 && amounts.length == 1, "bad loan params");
-        IBalancerVault(vault).flashLoan(address(this), tokens, amounts, arbParams);
+        _activeProvider = vault;
+        IBalancerVault(vault).flashLoan(address(this), tokens, amounts, params);
+        _activeProvider = address(0);
     }
 
-    function executeUniswapV2Flash(bytes calldata params) external onlyManager whenNotPaused nonReentrant {
-        (address pair, uint256 amount0Out, uint256 amount1Out, bytes memory arbParams) =
-            abi.decode(params, (address, uint256, uint256, bytes));
+    /// Uniswap V2 flash swap (borrow token0 or token1 of one pair).
+    function executeUniswapV2Flash(
+        address pair,
+        uint256 amount0Out,
+        uint256 amount1Out,
+        Leg[] calldata legs
+    ) external onlyManager whenNotPaused nonReentrant {
         require(pair != address(0) && (amount0Out > 0 || amount1Out > 0), "bad loan params");
-        IUniswapV2Pair(pair).swap(amount0Out, amount1Out, address(this), arbParams);
+        _activeProvider = pair;
+        bytes memory data = abi.encode(legs);
+        IUniswapV2Pair(pair).swap(amount0Out, amount1Out, address(this), data);
+        _activeProvider = address(0);
     }
 
-    /// @notice Called by the provider inside the flash loan. Runs the swaps and repays.
-    function executeOperation(address asset, uint256 amount, uint256 fee, address, bytes calldata arbParams) external {
-        // Only this contract may drive its own callback path.
-        require(msg.sender == address(this), "callback: untrusted caller");
-        IArbCallback(address(this)).executeArbitrage(arbParams);
-        uint256 owed = amount + fee;
-        require(IERC20Minimal(asset).balanceOf(address(this)) >= owed, "repay: insufficient balance");
-        // Providers pull repayment with transferFrom via allowance in the real
-        // adapters; approval is granted transiently inside executeArbitrage.
+    /// Aave V3 callback. The Pool calls this after transferring the borrowed amount.
+    function executeOperation(
+        address asset,
+        uint256 amount,
+        uint256 premium,
+        address /*initiator*/,
+        bytes calldata params
+    ) external onlyTrustedCallback {
+        (Leg[] memory legs, ) = abi.decode(params, (Leg[], uint256));
+        _runRoute(asset, amount + premium, legs);
+    }
+
+    /// Balancer callback.
+    function receiveFlashLoan(
+        address[] memory tokens,
+        uint256[] memory amounts,
+        uint256[] memory fees,
+        bytes memory userData
+    ) external onlyTrustedCallback {
+        require(tokens.length == 1 && amounts.length == 1 && fees.length == 1, "bad callback");
+        (Leg[] memory legs, ) = abi.decode(userData, (Leg[], uint256));
+        _runRoute(tokens[0], amounts[0] + fees[0], legs);
+    }
+
+    /// Uniswap V2 flash-swap callback. The pair calls this after transferring
+    /// the borrowed tokens; repayment is the borrowed amount plus the pair's
+    /// 0.3% fee (rounded up), pulled back by the pair after this returns.
+    function uniswapV2Call(address /*sender*/, uint256 amount0, uint256 amount1, bytes calldata data) external onlyTrustedCallback {
+        require(amount0 == 0 || amount1 == 0, "both amounts set");
+        (Leg[] memory legs, ) = abi.decode(data, (Leg[], uint256));
+        address asset = amount0 > 0 ? IUniswapV2Pair(msg.sender).token0() : IUniswapV2Pair(msg.sender).token1();
+        uint256 borrowed = amount0 > 0 ? amount0 : amount1;
+        uint256 fee = (borrowed * 3) / 997 + 1;
+        _runRoute(asset, borrowed + fee, legs);
+    }
+
+    function _runRoute(address asset, uint256 owed, Leg[] memory legs) private {
+        require(legs.length >= 1, "empty route");
+        require(legs[0].tokenIn == asset, "route must start with borrowed asset");
+        require(legs[legs.length - 1].tokenOut == asset, "route must end in borrowed asset");
+        require(allowlistedToken[asset], "asset not allowlisted");
+
+        uint256 amount = IERC20Minimal(asset).balanceOf(address(this));
+        for (uint256 i = 0; i < legs.length; ++i) {
+            if (i > 0) {
+                require(legs[i].tokenIn == legs[i - 1].tokenOut, "route broken");
+            }
+            require(allowlistedToken[legs[i].tokenIn], "token not allowlisted");
+            require(allowlistedToken[legs[i].tokenOut], "token not allowlisted");
+            require(allowlistedPair[legs[i].pair], "pair not allowlisted");
+            amount = _swap(legs[i].pair, legs[i].tokenIn, legs[i].tokenOut, amount);
+        }
+        require(amount >= owed, "route: insufficient output");
+        // The provider pulls repayment after the callback returns.
+        require(IERC20Minimal(asset).approve(_activeProvider, owed), "approve failed");
+        emit RepaymentApproved(_activeProvider, asset, owed);
+        emit ArbitrageExecuted(asset, amount, owed, amount - owed);
+    }
+
+    function _swap(address pair, address tokenIn, address tokenOut, uint256 amountIn) private returns (uint256) {
+        (uint112 r0, uint112 r1, ) = IUniswapV2Pair(pair).getReserves();
+        address t0 = IUniswapV2Pair(pair).token0();
+        address t1 = IUniswapV2Pair(pair).token1();
+        bool zeroForOne;
+        if (t0 == tokenIn && t1 == tokenOut) {
+            zeroForOne = true;
+        } else if (t1 == tokenIn && t0 == tokenOut) {
+            zeroForOne = false;
+        } else {
+            revert("pair does not match route");
+        }
+        uint256 out;
+        {
+            require(r0 > 0 && r1 > 0, "pair: no reserves");
+            uint256 reserveIn = zeroForOne ? r0 : r1;
+            uint256 reserveOut = zeroForOne ? r1 : r0;
+            // Uniswap V2 math with the standard 0.3% fee; Aerodrome volatile
+            // pools charge the same 0.3%, so one formula covers both.
+            uint256 amountInWithFee = amountIn * 997;
+            out = (amountInWithFee * reserveOut) / (reserveIn * 1000 + amountInWithFee);
+            require(out > 0, "zero output");
+        }
+        (uint256 amount0Out, uint256 amount1Out) =
+            zeroForOne ? (uint256(0), out) : (out, uint256(0));
+        require(IERC20Minimal(tokenIn).transfer(pair, amountIn), "swap: transfer failed");
+        IUniswapV2Pair(pair).swap(amount0Out, amount1Out, address(this), "");
+        return out;
     }
 
     function bal(address token) external view returns (uint256) {
