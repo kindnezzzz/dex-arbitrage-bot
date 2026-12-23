@@ -78,7 +78,9 @@ def health():
         checks["redis"] = "ok"
     except Exception as exc:  # noqa: BLE001
         checks["redis"] = f"error: {type(exc).__name__}"
-    checks["workers"] = [_heartbeat("scanner"), _heartbeat("execution")]
+    checks["workers"] = [_heartbeat("scanner")]
+    if settings.execution_mode == "live":  # execution worker only exists when live trading is on
+        checks["workers"].append(_heartbeat("execution"))
     return {"status": "ok", "checks": checks}
 
 
