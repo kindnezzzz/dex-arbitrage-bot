@@ -148,22 +148,42 @@ def paper_summary():
 
 @app.get("/api/transactions")
 def transactions(limit: int = 100):
+    """Execution ledger. Paper rows carry status "paper" and a paper- hash:
+    nothing in here was ever sent on-chain."""
     from sqlalchemy import select
 
-    from backend.database.models import Transaction
+    from backend.database.models import Network, Transaction
 
     db = next(get_db())
     rows = list(db.execute(select(Transaction).order_by(Transaction.created_at.desc()).limit(limit)).scalars())
-    return [
-        {
+    slugs = {n.id: n.slug for n in db.execute(select(Network)).scalars()}
+    out = []
+    for r in rows:
+        route_meta = r.route if isinstance(r.route, dict) else {}
+        out.append({
             "tx_hash": r.tx_hash,
+            "hash": r.tx_hash,
+            "id": r.id,
             "status": r.status,
+            "network": slugs.get(r.network_id, ""),
+            "strategy": route_meta.get("strategy", ""),
+            "provider": "aave_v3 (paper)" if route_meta.get("paper_mode") else "",
+            "borrow_asset": route_meta.get("borrow_asset", ""),
             "borrow_amount": r.borrow_amount,
+            "borrow_amount_usd": route_meta.get("borrow_amount_usd"),
+            "route": " → ".join(f"{leg.get('dex')}: {'/'.join(leg.get('pair', []))}" for leg in route_meta.get("legs", [])) if route_meta else "",
+            "gas_used": r.gas_used,
+            "gas_cost_usd": r.gas_cost_usd,
             "net_profit_usd": r.net_profit_usd,
+            "explorer_url": None,  # paper executions have no on-chain hash to link
+            "paper_mode": bool(route_meta.get("paper_mode")),
             "created_at": r.created_at.isoformat(),
-        }
-        for r in rows
-    ]
+        })
+    return {
+        "note": "Paper rows (status paper, paper- hash) are records of what the bot "
+                "WOULD have executed. No transaction was sent on-chain.",
+        "transactions": out,
+    }
 
 
 # ----------------------------- admin controls -----------------------------
