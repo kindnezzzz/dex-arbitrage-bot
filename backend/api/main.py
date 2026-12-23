@@ -43,6 +43,11 @@ app = FastAPI(title="DEX Arbitrage Bot API", version="0.1.0", lifespan=lifespan)
 app.add_middleware(CORSMiddleware, allow_origins=["*"], allow_methods=["*"], allow_headers=["*"])
 
 
+def _network_rpc(network: str) -> str:
+    """RPC endpoint for a network, from settings (public RPC fallbacks built in)."""
+    return getattr(get_settings(), f"{network}_rpc_url")
+
+
 def _heartbeat(name: str) -> dict:
     age = repository.heartbeat_age_seconds(name)
     settings = get_settings()
@@ -266,7 +271,7 @@ def wallet_balances(network: str = "base"):
         for t in tokens:
             data = "0x70a08231" + address.lower().removeprefix("0x").rjust(64, "0")
             try:
-                r = client.post(cfg["rpc_url"], json={"jsonrpc": "2.0", "id": 1, "method": "eth_call",
+                r = client.post(_network_rpc(network), json={"jsonrpc": "2.0", "id": 1, "method": "eth_call",
                                                       "params": [{"to": t["address"], "data": data}, "latest"]})
                 res = r.json().get("result")
                 bal = int(res, 16) / (10 ** t["decimals"]) if res else None
@@ -292,7 +297,7 @@ def wallet_gas(network: str = "base"):
                 "note": "No executor wallet configured: gas monitoring activates with live execution."}
     try:
         with httpx.Client(timeout=15) as client:
-            r = client.post(cfg["rpc_url"], json={"jsonrpc": "2.0", "id": 1, "method": "eth_getBalance",
+            r = client.post(_network_rpc(network), json={"jsonrpc": "2.0", "id": 1, "method": "eth_getBalance",
                                                   "params": [addr, "latest"]})
             wei = int(r.json().get("result", "0x0"), 16)
             native = wei / 1e18
@@ -424,7 +429,7 @@ def gas_wallets():
                    "low_balance_alert": False, "note": "Configure GAS_WALLET_BASE / GAS_WALLET_ARBITRUM in Render environment to activate this wallet's monitoring."}
             if addr:
                 try:
-                    r = client.post(cfg["rpc_url"], json={"jsonrpc": "2.0", "id": 1, "method": "eth_getBalance", "params": [addr, "latest"]})
+                    r = client.post(_network_rpc(slug), json={"jsonrpc": "2.0", "id": 1, "method": "eth_getBalance", "params": [addr, "latest"]})
                     wei = int(r.json().get("result", "0x0"), 16)
                     native = wei / 1e18
                     row["native_balance"] = native
