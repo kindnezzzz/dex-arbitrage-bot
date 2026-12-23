@@ -293,3 +293,18 @@ class GasDeposit(Base):
     recorded_by: Mapped[str] = mapped_column(String(64), default="admin")
     note: Mapped[str] = mapped_column(Text, default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class PriceSample(Base):
+    """One per-pool mid-price observation taken from live reserves each scan tick.
+
+    Written by the scanner; consumed by /api/market/prices for the dual-market
+    price + spread chart. Prices are reserve ratios, never invented.
+    """
+    __tablename__ = "price_samples"
+    id: Mapped[int] = mapped_column(primary_key=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow, index=True)
+    network: Mapped[str] = mapped_column(String(32), index=True)
+    pair: Mapped[str] = mapped_column(String(64), index=True)   # e.g. "WETH/USDC"
+    dex: Mapped[str] = mapped_column(String(64))
+    price: Mapped[float] = mapped_column(Float)                 # base token priced in quote

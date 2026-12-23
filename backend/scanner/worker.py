@@ -10,6 +10,7 @@ from backend.config.settings import get_settings
 from backend.execution.paper import record_paper_execution
 from backend.health import Worker
 from backend.scanner import market
+from backend.scanner import prices as price_sampler
 
 
 class ScannerWorker(Worker):
@@ -19,6 +20,7 @@ class ScannerWorker(Worker):
     def __init__(self) -> None:
         super().__init__()
         self._rpcs: dict[str, market.RpcClient] = {}
+        self._ticks = 0
         self._tick_stats = {
             "last_tick": None,
             "pools_verified": 0,
@@ -38,6 +40,10 @@ class ScannerWorker(Worker):
             gas_price = rpc.gas_price_wei()
             pools = market.resolve_pools(rpc, network)
             pools_total += len(pools)
+            try:
+                price_sampler.record_samples(network, pools)
+            except Exception:
+                pass  # chart sampling must never break the scan loop
             from backend.scanner.detector import detect
             candidates = detect(network, pools, eth_price, gas_price, settings)
             seen += len(candidates)
@@ -45,6 +51,12 @@ class ScannerWorker(Worker):
                 result = record_paper_execution(candidate, network)
                 if result is not None:
                     recorded += 1
+        self._ticks += 1
+        if self._ticks % 120 == 0:  # roughly hourly
+            try:
+                price_sampler.prune(24.0)
+            except Exception:
+                pass
         self._tick_stats.update({
             "last_tick": __import__("datetime").datetime.now(
                 __import__("datetime").timezone.utc).isoformat(),

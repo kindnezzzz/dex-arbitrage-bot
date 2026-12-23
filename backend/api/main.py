@@ -19,7 +19,7 @@ from backend.api.auth import require_admin
 from backend.config.networks import NETWORKS
 from backend.config.settings import get_settings
 from backend.database import repository
-from backend.database.session import get_db, get_engine, init_db
+from backend.database.session import get_db, get_engine, get_session_factory, init_db
 
 
 @asynccontextmanager
@@ -142,6 +142,33 @@ def opportunities(limit: int = 100):
         }
         for r in rows
     ]
+
+
+@app.get("/api/market/prices")
+def market_prices(minutes: int = 240):
+    """Dual-market price series (Base vs Arbitrum) with the spread.
+
+    Every point is the median mid-price of verified live pools on that chain,
+    read by the scanner each ~30s tick. spread = arbitrum - base (abs + bps).
+    """
+    from datetime import datetime, timedelta
+    from backend.database.models import PriceSample
+    from backend.scanner.prices import build_series
+
+    minutes = max(5, min(int(minutes), 1440))
+    cutoff = datetime.now(timezone.utc) - timedelta(minutes=max(minutes, 1440))
+    db = get_session_factory()()
+    try:
+        rows = (db.query(PriceSample)
+                  .filter(PriceSample.ts >= cutoff)
+                  .order_by(PriceSample.ts.asc())
+                  .all())
+    finally:
+        db.close()
+    out = build_series(rows, minutes)
+    out["updated_at"] = datetime.now(timezone.utc).isoformat()
+    out["paper_mode"] = True
+    return out
 
 
 @app.get("/api/paper/summary")
