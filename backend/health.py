@@ -12,8 +12,14 @@ class Worker:
 
     def __init__(self) -> None:
         self._stop = False
-        signal.signal(signal.SIGTERM, self._handle_stop)
-        signal.signal(signal.SIGINT, self._handle_stop)
+        # signal.signal only works in the main thread; when a worker runs
+        # in-process inside the API (a background thread), skip registration
+        # and rely on the daemon thread dying with the process.
+        try:
+            signal.signal(signal.SIGTERM, self._handle_stop)
+            signal.signal(signal.SIGINT, self._handle_stop)
+        except ValueError:
+            pass
 
     def _handle_stop(self, *_args) -> None:
         self._stop = True

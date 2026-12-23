@@ -30,7 +30,10 @@ async def lifespan(app: FastAPI):
         def _run_scanner() -> None:
             from backend.scanner.worker import ScannerWorker
 
-            ScannerWorker().run_forever()
+            try:
+                ScannerWorker().run_forever()
+            except Exception as exc:  # never die silently
+                repository.log("error", "scanner", "thread-crashed", f"{type(exc).__name__}: {exc}")
 
         threading.Thread(target=_run_scanner, name="scanner-inprocess", daemon=True).start()
         repository.log("info", "api", "startup", "scanner started in-process (SCANNER_INPROCESS=true)")
