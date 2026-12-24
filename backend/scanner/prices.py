@@ -30,7 +30,12 @@ def canonical_price(pool: dict) -> tuple[str, float] | None:
         return f"{s1}/{s0}", 1.0 / p0_in_1 if p0_in_1 > 0 else None
     if s0 in STABLES and s1 in STABLES:
         return f"{s0}/{s1}", p0_in_1
-    return None
+    # Non-stable pairs (WETH/LINK, WETH/CBBTC, ...): quote the alphabetically
+    # later symbol, so the same pool maps to the same canonical pair on every
+    # tick and on both networks (deterministic, no stable anchor needed).
+    if s1 > s0:
+        return f"{s0}/{s1}", p0_in_1 if p0_in_1 > 0 else None
+    return f"{s1}/{s0}", (r0 / r1) if r1 > 0 else None
 
 
 def record_samples(network: str, pools: list[dict]) -> int:
