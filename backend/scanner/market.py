@@ -8,6 +8,7 @@ and logged, never guessed.
 """
 import json
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import httpx
 
@@ -56,8 +57,22 @@ FACTORIES = {
 # Watchlist: token symbol pairs probed on every factory above. Only pairs the
 # chain actually returns are used.
 WATCHLIST = {
-    "base": [("WETH", "USDC")],
-    "arbitrum": [("WETH", "USDC"), ("WETH", "USDT"), ("USDC", "USDT"), ("WETH", "USDC_E")],
+    # Pairs below were verified live 2026-12-24: each factory returned a real,
+    # funded pool for the pair (a pair that does not exist returns a zero address
+    # and is skipped at runtime; nothing unverifiable enters the route set).
+    "base": [
+        ("WETH", "USDC"),
+        ("WETH", "LINK"),   # Aerodrome 0x12e4...076e / Uniswap V2 0x195b...fd00, funded
+        ("WETH", "AERO"),   # Aerodrome 0x80ab...69d0 / Uniswap V2 0x081e...e8ef, funded
+        ("WETH", "BRETT"),  # Aerodrome 0x2143...0d5a / Uniswap V2 0xb343...fb98, funded
+        ("WETH", "CBBTC"),  # Aerodrome 0x2578...2319 / Uniswap V2 0x4fe4...3aa, funded
+    ],
+    "arbitrum": [
+        ("WETH", "USDC"), ("WETH", "USDT"), ("USDC", "USDT"), ("WETH", "USDC_E"),
+        ("WETH", "LINK"),   # Sushi 0x7050...3fd / Uniswap V2 0xf20d...c468, funded
+        ("WETH", "DAI"),    # Sushi 0x692a...8f30 / Uniswap V2 0x8dca...ed83, funded
+        ("WETH", "UNI"),    # Sushi 0xf4a6...b85 / Uniswap V2 0xfca2...47fa2, funded
+    ],
 }
 
 # Route validation from Phase 1 still applies: native and bridged variants of
@@ -174,43 +189,48 @@ def resolve_pools(rpc: RpcClient, network: str) -> list[dict]:
     detector can quote either direction from the same live read.
     """
     tokens = _symbols_to_addresses(network)
-    out = []
-    for factory in FACTORIES.get(network, []):
-        for sym_a, sym_b in WATCHLIST.get(network, []):
-            a, b = tokens.get(sym_a), tokens.get(sym_b)
-            if not a or not b:
-                continue
-            if factory["kind"] == "aerodrome":
-                data = GET_POOL_V3ARG + _enc(a) + _enc(b) + _enc("0x" + "00" * 19)  # volatile
-            else:
-                data = GET_PAIR + _enc(a) + _enc(b)
-            pool = _addr(rpc.call(factory["address"], data))
-            if not pool:
-                continue
-            token0 = _addr(rpc.call(pool, TOKEN0))
-            if token0 not in (a.lower(), b.lower()):
-                continue
-            sym0, sym1 = (sym_a, sym_b) if token0 == a.lower() else (sym_b, sym_a)
-            token1 = (b if sym0 == sym_a else a).lower()
-            reserves = rpc.call(pool, GET_RESERVES)
-            if not reserves or len(reserves) < 130:
-                continue
-            reserve0 = int(reserves[2:66], 16)   # side of token0
-            reserve1 = int(reserves[66:130], 16)  # side of token1
-            if reserve0 <= 0 or reserve1 <= 0:
-                continue
-            out.append({
-                "network": network,
-                "dex": factory["name"],
-                "pair_symbols": (sym0, sym1),
-                "pool": pool,
-                "token0": token0,
-                "token1": token1,
-                "reserve0": reserve0,
-                "reserve1": reserve1,
-                "fee_bps": factory["fee_bps"],
-                "decimals": NETWORKS[network]["token_decimals"],
-            })
+
+    def _probe(factory: dict, sym_a: str, sym_b: str) -> dict | None:
+        a, b = tokens.get(sym_a), tokens.get(sym_b)
+        if not a or not b:
+            return None
+        if factory["kind"] == "aerodrome":
+            data = GET_POOL_V3ARG + _enc(a) + _enc(b) + _enc("0x" + "00" * 19)  # volatile
+        else:
+            data = GET_PAIR + _enc(a) + _enc(b)
+        pool = _addr(rpc.call(factory["address"], data))
+        if not pool:
+            return None
+        token0 = _addr(rpc.call(pool, TOKEN0))
+        if token0 not in (a.lower(), b.lower()):
+            return None
+        sym0, sym1 = (sym_a, sym_b) if token0 == a.lower() else (sym_b, sym_a)
+        token1 = (b if sym0 == sym_a else a).lower()
+        reserves = rpc.call(pool, GET_RESERVES)
+        if not reserves or len(reserves) < 130:
+            return None
+        reserve0 = int(reserves[2:66], 16)   # side of token0
+        reserve1 = int(reserves[66:130], 16)  # side of token1
+        if reserve0 <= 0 or reserve1 <= 0:
+            return None
+        return {
+            "network": network,
+            "dex": factory["name"],
+            "pair_symbols": (sym0, sym1),
+            "pool": pool,
+            "token0": token0,
+            "token1": token1,
+            "reserve0": reserve0,
+            "reserve1": reserve1,
+            "fee_bps": factory["fee_bps"],
+            "decimals": NETWORKS[network]["token_decimals"],
+        }
+
+    jobs = [(f, sa, sb) for f in FACTORIES.get(network, []) for sa, sb in WATCHLIST.get(network, [])]
+    with ThreadPoolExecutor(max_workers=10) as ex:
+        results = list(ex.map(lambda j: _probe(j[0], j[1], j[2]), jobs))
+    out = [r for r in results if r]
+    out.sort(key=lambda p: (p["dex"], p["pair_symbols"]))
     return out
 
 
@@ -230,6 +250,52 @@ def directed(pool: dict, sym_in: str, sym_out: str) -> dict:
         "decimals_in": dec.get(sym_in, 18),
         "decimals_out": dec.get(sym_out, 18),
     }
+
+
+GECKO_IDS = {
+    "WETH": "ethereum",
+    "LINK": "chainlink",
+    "AERO": "aerodrome-finance",
+    "BRETT": "based-brett",
+    "CBBTC": "bitcoin",
+    "UNI": "uniswap",
+    "DAI": "dai",
+}
+
+def load_symbol_prices() -> dict[str, float]:
+    """USD prices for every watchlist symbol we can price honestly.
+
+    Stables are $1 by definition of the route math; everything else comes from
+    CoinGecko (5-minute cache). A symbol whose price cannot be fetched is left
+    OUT of the map, so the detector never routes a token it cannot price.
+    """
+    global _SYMPRIX_CACHE
+    now = time.time()
+    if _SYMPRIX_CACHE and now - _SYMPRIX_CACHE[0] < 300:
+        return _SYMPRIX_CACHE[1]
+    stables = {"USDC": 1.0, "USDT": 1.0, "USDC_E": 1.0}
+    syms_all = {sym for pairs in WATCHLIST.values() for pair in pairs for sym in pair}
+    ids = sorted({GECKO_IDS[sym] for sym in syms_all if sym in GECKO_IDS} | {"ethereum"})
+    try:
+        r = httpx.get("https://api.coingecko.com/api/v3/simple/price",
+                      params={"ids": ",".join(ids), "vs_currencies": "usd"}, timeout=15)
+        data = r.json() if r.status_code == 200 else {}
+        prices = {sym: float(data[gid]["usd"]) for sym, gid in GECKO_IDS.items()
+                  if gid in data and "usd" in data[gid]}
+    except Exception:
+        prices = {}
+    prices.update({k: v for k, v in stables.items()})
+    prices["WETH"] = prices.get("WETH") or (load_eth_price() or 0) or None
+    out = {k: v for k, v in prices.items() if v}
+    if out:
+        _SYMPRIX_CACHE = (now, out)
+        return out
+    # Feed hiccups must not blank the map: hold the last good prices so the
+    # detector keeps routing on real numbers instead of dropping pairs.
+    return _SYMPRIX_CACHE[1] if _SYMPRIX_CACHE else {}
+
+
+_SYMPRIX_CACHE: tuple[float, dict] | None = None
 
 
 def load_eth_price() -> float | None:

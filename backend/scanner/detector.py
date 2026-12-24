@@ -17,10 +17,16 @@ from backend.scanner.market import amount_out, directed
 def _symbol_prices(eth_price: float | None) -> dict[str, float]:
     """USD prices for the watchlist tokens.
 
-    Stables are valued at $1; WETH comes from the live ETH/USD feed. Nothing
-    else is priced, so nothing else is routed.
+    Stables are valued at $1; every other symbol comes from the shared
+    CoinGecko-backed feed in market.load_symbol_prices (5-minute cache), with
+    the live ETH/USD feed as the WETH fallback. A symbol the feed cannot price
+    is left OUT, so nothing is routed on a price we do not actually hold.
     """
     prices = {"USDC": 1.0, "USDT": 1.0, "USDC_E": 1.0}
+    try:
+        prices.update(market.load_symbol_prices())
+    except Exception:
+        pass
     if eth_price:
         prices["WETH"] = eth_price
     return prices
